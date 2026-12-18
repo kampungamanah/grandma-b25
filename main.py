@@ -49,6 +49,50 @@ def check_line(line):
         "no line breaks" if single else "contains a line break",
     ))
 
+    # Stricter form guard: the gate expects one clean text line. Reject
+    # anything that reads as a second message, a pasted link, or
+    # machine-formatted text rather than a grandma text.
+    lowered = line.lower()
+    has_link = (
+        "http://" in lowered
+        or "https://" in lowered
+        or "www." in lowered
+        or "://" in lowered
+    )
+    checks.append((
+        "no link or URL",
+        not has_link,
+        "no link markers" if not has_link else "contains a link/URL marker",
+    ))
+
+    control_chars = [
+        ch for ch in line if ord(ch) < 32 or ord(ch) == 127
+    ]
+    checks.append((
+        "no control characters",
+        not control_chars,
+        "no control chars" if not control_chars
+        else f"{len(control_chars)} control char(s) found",
+    ))
+
+    has_double_space = "  " in line
+    has_tab = "\t" in line
+    tidy_spaces = not has_double_space and not has_tab
+    checks.append((
+        "tidy spacing (no tabs or double spaces)",
+        tidy_spaces,
+        "single spaces only" if tidy_spaces
+        else "tab or double space present",
+    ))
+
+    trimmed = line == line.strip()
+    checks.append((
+        "no leading/trailing spaces",
+        trimmed,
+        "starts and ends on visible text" if trimmed
+        else "leading or trailing space",
+    ))
+
     try:
         encoded = line.encode("utf-8")
         utf8_ok = encoded.decode("utf-8") == line
@@ -109,6 +153,44 @@ def main():
         print(f"Expected: {LINE!r}")
         print(f"Found:    {written!r}")
         return 1
+
+    # Read-back byte verification: re-read the file as raw bytes and
+    # confirm it is exactly the expected UTF-8 payload — no BOM, no
+    # CRLF, no trailing blank line, and a strict UTF-8 decode that
+    # reproduces the line character-for-character. This catches
+    # encoding drift that a text-mode read could silently normalise.
+    with open(OUTPUT_PATH, "rb") as handle:
+        raw = handle.read()
+
+    expected_bytes = (LINE + "\n").encode("utf-8")
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    has_crlf = b"\r\n" in raw or b"\r" in raw
+    byte_exact = raw == expected_bytes
+
+    try:
+        decoded = raw.decode("utf-8", errors="strict")
+        decode_ok = decoded == LINE + "\n"
+        decode_detail = f"strict decode ok, {len(decoded)} chars incl. newline"
+    except UnicodeDecodeError as exc:
+        decode_ok = False
+        decode_detail = f"strict decode failed: {exc}"
+
+    byte_checks = [
+        ("no UTF-8 BOM", not has_bom,
+         "no BOM" if not has_bom else "BOM present"),
+        ("LF line ending only", not has_crlf,
+         "LF only" if not has_crlf else "CR/CRLF present"),
+        ("raw bytes match expected payload", byte_exact,
+         f"{len(raw)} bytes on disk, {len(expected_bytes)} expected"),
+        ("strict UTF-8 read-back", decode_ok, decode_detail),
+    ]
+    for name, passed, detail in byte_checks:
+        status = "PASS" if passed else "FAIL"
+        print(f"[{status}] {name}: {detail}")
+        if not passed:
+            print(f"Expected bytes: {expected_bytes!r}")
+            print(f"Found bytes:    {raw!r}")
+            return 1
 
     print(f"Wrote {OUTPUT_PATH}: {len(LINE)} characters "
           f"({len(LINE.encode('utf-8'))} bytes), limit {MAX_CHARS}.")
